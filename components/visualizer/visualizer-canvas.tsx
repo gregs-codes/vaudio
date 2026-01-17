@@ -8,21 +8,55 @@ import { Slider } from "@/components/ui/slider"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import type { AspectRatio } from "./aspect-ratio-selector"
-import type { VisualizerStyle } from "./visualizer-style-picker"
-import type { TextOverlaySettings } from "./text-overlay-controls"
+import type { StyleConfig, VisualizerStyle, FrequencyBand } from "./visualizer-style-picker"
+import type { TextOverlaySettings, TextPosition } from "./text-overlay-controls"
 
 interface VisualizerCanvasProps {
   audioFile: File | null
   aspectRatio: AspectRatio
-  styles: VisualizerStyle[]
+  styles: StyleConfig[]
   canvasRef: React.RefObject<HTMLCanvasElement | null>
   textSettings: TextOverlaySettings
 }
 
 export interface VisualizerCanvasHandle {
-  startExportVisualization: (audioContext: AudioContext, analyserNode: AnalyserNode) => void
+  startExportVisualization: (
+    audioContext: AudioContext,
+    analyserNode: AnalyserNode,
+    audioElement: HTMLAudioElement,
+  ) => void
   stopExportVisualization: () => void
   getAudioFile: () => File | null
+}
+
+// Using 2048 FFT size for better frequency resolution
+const getFrequencyRange = (band: FrequencyBand, bufferLength: number, sampleRate = 44100): [number, number] => {
+  // Each bin represents: sampleRate / fftSize Hz
+  // With fftSize=2048, sampleRate=44100: each bin ≈ 21.5Hz
+  // bufferLength = fftSize/2 = 1024 bins
+  const binWidth = sampleRate / (bufferLength * 2) // Hz per bin
+
+  const freqToBin = (freq: number) => Math.round(freq / binWidth)
+
+  const ranges: Record<FrequencyBand, [number, number]> = {
+    full: [0, bufferLength],
+    bass: [freqToBin(20), freqToBin(250)], // 20-250Hz (sub-bass + bass)
+    mid: [freqToBin(250), freqToBin(2000)], // 250-2000Hz (low-mid + mid)
+    vocal: [freqToBin(2000), freqToBin(6000)], // 2000-6000Hz (upper-mid, vocals)
+    treble: [freqToBin(6000), freqToBin(20000)], // 6000-20000Hz (presence + brilliance)
+  }
+
+  // Clamp to valid range
+  const [start, end] = ranges[band]
+  return [Math.max(0, start), Math.min(bufferLength, end)]
+}
+
+const frequencyLabels: Record<FrequencyBand, string> = {
+  full: "FULL SPECTRUM",
+  bass: "BASS (20-250Hz)",
+  mid: "MID (250Hz-2kHz)",
+  vocal: "VOCAL (2k-6kHz)",
+  treble: "TREBLE (6k-20kHz)",
 }
 
 export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCanvasProps>(
@@ -34,26 +68,31 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
     const sourceRef = useRef<MediaElementAudioSourceNode | null>(null)
     const animationRef = useRef<number>(0)
     const exportAnimationRef = useRef<number>(0)
+    const exportAudioRef = useRef<HTMLAudioElement | null>(null)
     const [isPlaying, setIsPlaying] = useState(false)
     const [volume, setVolume] = useState(0.7)
     const [isMuted, setIsMuted] = useState(false)
     const [currentTime, setCurrentTime] = useState(0)
     const [duration, setDuration] = useState(0)
-    const resolvedStylesRef = useRef<Exclude<VisualizerStyle, "random">[]>(["bars"])
+    const resolvedStylesRef = useRef<StyleConfig[]>([{ style: "bars", frequency: "full" }])
 
-    const getActualStyles = useCallback((): Exclude<VisualizerStyle, "random">[] => {
-      if (styles.includes("random")) {
+    const getActualStyles = useCallback((): StyleConfig[] => {
+      if (styles.some((s) => s.style === "random")) {
         return resolvedStylesRef.current
       }
-      return styles.filter((s) => s !== "random") as Exclude<VisualizerStyle, "random">[]
+      return styles.filter((s) => s.style !== "random")
     }, [styles])
 
     useEffect(() => {
-      if (styles.includes("random")) {
-        const allStyles: Exclude<VisualizerStyle, "random">[] = ["bars", "wave", "circular", "particles"]
+      if (styles.some((s) => s.style === "random")) {
+        const allStyles: Exclude<VisualizerStyle, "random">[] = ["bars", "wave", "circular", "particles", "vu-meter"]
+        const allFreqs: FrequencyBand[] = ["full", "bass", "mid", "vocal", "treble"]
         const count = Math.floor(Math.random() * 2) + 1
         const shuffled = allStyles.sort(() => Math.random() - 0.5)
-        resolvedStylesRef.current = shuffled.slice(0, count)
+        resolvedStylesRef.current = shuffled.slice(0, count).map((style) => ({
+          style,
+          frequency: allFreqs[Math.floor(Math.random() * allFreqs.length)],
+        }))
       }
     }, [styles, audioFile])
 
@@ -94,7 +133,8 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
 
       const audioContext = new AudioContext()
       const analyser = audioContext.createAnalyser()
-      analyser.fftSize = 256
+      analyser.fftSize = 2048
+      analyser.smoothingTimeConstant = 0.8
       const source = audioContext.createMediaElementSource(audioRef.current)
       source.connect(analyser)
       analyser.connect(audioContext.destination)
@@ -104,32 +144,127 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
       sourceRef.current = source
     }, [])
 
-    const drawSingleVisualizer = useCallback(
+    const drawVUMeter = useCallback(
       (
         ctx: CanvasRenderingContext2D,
         dataArray: Uint8Array,
-        style: Exclude<VisualizerStyle, "random">,
         x: number,
         y: number,
         width: number,
         height: number,
+        band: FrequencyBand,
+        sampleRate: number,
+      ) => {
+        const [start, end] = getFrequencyRange(band, dataArray.length, sampleRate)
+        const rangeData = dataArray.slice(start, Math.max(start + 1, end))
+        const avg = rangeData.length > 0 ? rangeData.reduce((a, b) => a + b, 0) / rangeData.length / 255 : 0
+
+        const meterWidth = width * 0.8
+        const meterHeight = height * 0.15
+        const meterX = x + (width - meterWidth) / 2
+        const meterY = y + height / 2 - meterHeight / 2
+
+        ctx.fillStyle = "rgba(0, 0, 0, 0.5)"
+        ctx.fillRect(meterX, meterY, meterWidth, meterHeight)
+
+        const segments = 20
+        const segmentWidth = meterWidth / segments - 2
+        for (let i = 0; i < segments; i++) {
+          const segmentX = meterX + i * (segmentWidth + 2)
+          const threshold = i / segments
+          const active = avg > threshold
+
+          let color: string
+          if (i < segments * 0.6) {
+            color = active ? "#22c55e" : "rgba(34, 197, 94, 0.2)"
+          } else if (i < segments * 0.85) {
+            color = active ? "#eab308" : "rgba(234, 179, 8, 0.2)"
+          } else {
+            color = active ? "#ef4444" : "rgba(239, 68, 68, 0.2)"
+          }
+
+          ctx.fillStyle = color
+          ctx.fillRect(segmentX, meterY + 2, segmentWidth, meterHeight - 4)
+        }
+
+        ctx.fillStyle = "#ffffff"
+        const peakX = meterX + avg * meterWidth - 2
+        ctx.fillRect(peakX, meterY, 4, meterHeight)
+
+        ctx.fillStyle = "rgba(255, 255, 255, 0.5)"
+        ctx.font = "10px Geist, sans-serif"
+        ctx.textAlign = "left"
+        ctx.fillText("-20", meterX, meterY + meterHeight + 15)
+        ctx.textAlign = "center"
+        ctx.fillText("-10", meterX + meterWidth * 0.5, meterY + meterHeight + 15)
+        ctx.textAlign = "right"
+        ctx.fillText("0 dB", meterX + meterWidth, meterY + meterHeight + 15)
+      },
+      [],
+    )
+
+    const drawFrequencyLabel = useCallback(
+      (
+        ctx: CanvasRenderingContext2D,
+        x: number,
+        y: number,
+        width: number,
+        height: number,
+        frequency: FrequencyBand,
+      ) => {
+        ctx.save()
+        ctx.fillStyle = "rgba(139, 92, 246, 0.8)"
+        ctx.font = "bold 10px Geist, sans-serif"
+        ctx.textAlign = "center"
+        ctx.textBaseline = "bottom"
+        ctx.fillText(frequencyLabels[frequency], x + width / 2, y + height - 8)
+        ctx.restore()
+      },
+      [],
+    )
+
+    const drawSingleVisualizer = useCallback(
+      (
+        ctx: CanvasRenderingContext2D,
+        fullDataArray: Uint8Array,
+        style: Exclude<VisualizerStyle, "random">,
+        frequency: FrequencyBand,
+        x: number,
+        y: number,
+        width: number,
+        height: number,
+        sampleRate: number,
+        showLabel: boolean,
       ) => {
         ctx.save()
         ctx.beginPath()
         ctx.rect(x, y, width, height)
         ctx.clip()
 
+        const [start, end] = getFrequencyRange(frequency, fullDataArray.length, sampleRate)
+        const dataArray = fullDataArray.slice(start, Math.max(start + 1, end))
         const bufferLength = dataArray.length
+
+        if (style === "vu-meter") {
+          drawVUMeter(ctx, fullDataArray, x, y, width, height, frequency, sampleRate)
+          if (showLabel) {
+            drawFrequencyLabel(ctx, x, y, width, height, frequency)
+          }
+          ctx.restore()
+          return
+        }
 
         switch (style) {
           case "bars": {
-            const barWidth = width / bufferLength
-            for (let i = 0; i < bufferLength; i++) {
-              const barHeight = (dataArray[i] / 255) * height * 0.8
+            const barCount = Math.min(bufferLength, 64)
+            const barWidth = width / barCount
+            for (let i = 0; i < barCount; i++) {
+              const dataIndex = Math.floor((i / barCount) * bufferLength)
+              const barHeight = (dataArray[dataIndex] / 255) * height * 0.75
               const bx = x + i * barWidth
-              const by = y + height - barHeight
+              const by = y + height - barHeight - 25
 
-              const barGradient = ctx.createLinearGradient(bx, by, bx, y + height)
+              const barGradient = ctx.createLinearGradient(bx, by, bx, y + height - 25)
               barGradient.addColorStop(0, "#8b5cf6")
               barGradient.addColorStop(1, "#06b6d4")
               ctx.fillStyle = barGradient
@@ -150,7 +285,7 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
             let wx = x
             for (let i = 0; i < bufferLength; i++) {
               const v = dataArray[i] / 255
-              const wy = y + height / 2 + (v - 0.5) * height * 0.8
+              const wy = y + height / 2 + (v - 0.5) * height * 0.7
 
               if (i === 0) {
                 ctx.moveTo(wx, wy)
@@ -167,7 +302,7 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
             wx = x
             for (let i = 0; i < bufferLength; i++) {
               const v = dataArray[i] / 255
-              const wy = y + height / 2 + (v - 0.5) * height * 0.6
+              const wy = y + height / 2 + (v - 0.5) * height * 0.5
 
               if (i === 0) {
                 ctx.moveTo(wx, wy)
@@ -182,8 +317,8 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
 
           case "circular": {
             const centerX = x + width / 2
-            const centerY = y + height / 2
-            const radius = Math.min(width, height) * 0.3
+            const centerY = y + height / 2 - 15
+            const radius = Math.min(width, height - 30) * 0.3
 
             for (let i = 0; i < bufferLength; i++) {
               const angle = (i / bufferLength) * Math.PI * 2
@@ -209,14 +344,14 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
           }
 
           case "particles": {
-            const particleCount = 100
+            const particleCount = Math.min(100, bufferLength * 2)
             for (let i = 0; i < particleCount; i++) {
               const freqIndex = Math.floor((i / particleCount) * bufferLength)
               const amplitude = dataArray[freqIndex] / 255
 
               const px = x + (i / particleCount) * width
-              const baseY = y + height / 2
-              const py = baseY + Math.sin(i * 0.5 + Date.now() * 0.002) * amplitude * height * 0.3
+              const baseY = y + (height - 25) / 2
+              const py = baseY + Math.sin(i * 0.5 + Date.now() * 0.002) * amplitude * (height - 25) * 0.3
               const size = amplitude * 8 + 2
 
               ctx.beginPath()
@@ -235,13 +370,62 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
           }
         }
 
+        if (showLabel) {
+          drawFrequencyLabel(ctx, x, y, width, height, frequency)
+        }
+
+        ctx.restore()
+      },
+      [drawVUMeter, drawFrequencyLabel],
+    )
+
+    const drawCountdown = useCallback(
+      (ctx: CanvasRenderingContext2D, width: number, height: number, remaining: number, position: TextPosition) => {
+        const minutes = Math.floor(remaining / 60)
+        const seconds = Math.floor(remaining % 60)
+        const timeStr = `-${minutes}:${seconds.toString().padStart(2, "0")}`
+
+        ctx.save()
+        ctx.font = "bold 24px Geist Mono, monospace"
+
+        const padding = 20
+        let tx: number
+        let ty: number
+
+        switch (position) {
+          case "top-left":
+            tx = padding
+            ty = padding + 24
+            ctx.textAlign = "left"
+            break
+          case "top-right":
+            tx = width - padding
+            ty = padding + 24
+            ctx.textAlign = "right"
+            break
+          case "bottom-left":
+            tx = padding
+            ty = height - padding
+            ctx.textAlign = "left"
+            break
+          case "bottom-right":
+            tx = width - padding
+            ty = height - padding
+            ctx.textAlign = "right"
+            break
+        }
+
+        ctx.shadowColor = "#8b5cf6"
+        ctx.shadowBlur = 10
+        ctx.fillStyle = "rgba(255, 255, 255, 0.9)"
+        ctx.fillText(timeStr, tx, ty)
         ctx.restore()
       },
       [],
     )
 
     const drawTextOverlays = useCallback(
-      (ctx: CanvasRenderingContext2D, width: number, height: number, dataArray: Uint8Array) => {
+      (ctx: CanvasRenderingContext2D, width: number, height: number, dataArray: Uint8Array, remaining: number) => {
         const time = Date.now() * 0.001
         const avgAmplitude = dataArray.reduce((a, b) => a + b, 0) / dataArray.length / 255
 
@@ -296,12 +480,16 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
 
           ctx.restore()
         }
+
+        if (textSettings.showCountdown && remaining > 0) {
+          drawCountdown(ctx, width, height, remaining, textSettings.countdownPosition)
+        }
       },
-      [textSettings],
+      [textSettings, drawCountdown],
     )
 
-    const drawVisualizationWithAnalyser = useCallback(
-      (analyser: AnalyserNode, isExportMode = false) => {
+    const drawVisualizationFrame = useCallback(
+      (analyser: AnalyserNode, audioElement: HTMLAudioElement | null, audioDuration: number) => {
         const canvas = canvasRef.current
         if (!canvas) return
 
@@ -313,6 +501,7 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
         analyser.getByteFrequencyData(dataArray)
 
         const actualStyles = getActualStyles()
+        const sampleRate = analyser.context.sampleRate
 
         ctx.fillStyle = "rgba(10, 10, 15, 0.85)"
         ctx.fillRect(0, 0, canvas.width, canvas.height)
@@ -332,7 +521,7 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
         const cellWidth = canvas.width / cols
         const cellHeight = canvas.height / rows
 
-        actualStyles.forEach((style, index) => {
+        actualStyles.forEach((config, index) => {
           const col = index % cols
           const row = Math.floor(index / cols)
           const x = col * cellWidth
@@ -344,18 +533,50 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
             ctx.strokeRect(x, y, cellWidth, cellHeight)
           }
 
-          drawSingleVisualizer(ctx, dataArray, style, x, y, cellWidth, cellHeight)
+          drawSingleVisualizer(
+            ctx,
+            dataArray,
+            config.style as Exclude<VisualizerStyle, "random">,
+            config.frequency,
+            x,
+            y,
+            cellWidth,
+            cellHeight,
+            sampleRate,
+            count > 1,
+          )
         })
 
-        drawTextOverlays(ctx, canvas.width, canvas.height, dataArray)
-
-        if (isExportMode) {
-          exportAnimationRef.current = requestAnimationFrame(() => drawVisualizationWithAnalyser(analyser, true))
-        } else {
-          animationRef.current = requestAnimationFrame(() => drawVisualizationWithAnalyser(analyser, false))
-        }
+        const audioCurrentTime = audioElement?.currentTime ?? 0
+        const remaining = audioDuration - audioCurrentTime
+        drawTextOverlays(ctx, canvas.width, canvas.height, dataArray, remaining)
       },
       [canvasRef, getActualStyles, drawSingleVisualizer, drawTextOverlays],
+    )
+
+    const startPlaybackAnimation = useCallback(
+      (analyser: AnalyserNode) => {
+        const animate = () => {
+          drawVisualizationFrame(analyser, audioRef.current, duration)
+          animationRef.current = requestAnimationFrame(animate)
+        }
+        animate()
+      },
+      [drawVisualizationFrame, duration],
+    )
+
+    const startExportAnimation = useCallback(
+      (analyser: AnalyserNode, audioElement: HTMLAudioElement) => {
+        exportAudioRef.current = audioElement
+        const audioDuration = audioElement.duration
+
+        const animate = () => {
+          drawVisualizationFrame(analyser, audioElement, audioDuration)
+          exportAnimationRef.current = requestAnimationFrame(animate)
+        }
+        animate()
+      },
+      [drawVisualizationFrame],
     )
 
     const togglePlay = useCallback(async () => {
@@ -369,11 +590,11 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
       } else {
         await audioRef.current.play()
         if (analyserRef.current) {
-          drawVisualizationWithAnalyser(analyserRef.current, false)
+          startPlaybackAnimation(analyserRef.current)
         }
       }
       setIsPlaying(!isPlaying)
-    }, [isPlaying, initAudioContext, drawVisualizationWithAnalyser])
+    }, [isPlaying, initAudioContext, startPlaybackAnimation])
 
     const handleSeek = useCallback((value: number[]) => {
       if (audioRef.current) {
@@ -391,16 +612,20 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
     useImperativeHandle(
       ref,
       () => ({
-        startExportVisualization: (audioContext: AudioContext, analyserNode: AnalyserNode) => {
-          // Start drawing using the provided analyser (from export audio context)
-          drawVisualizationWithAnalyser(analyserNode, true)
+        startExportVisualization: (
+          audioContext: AudioContext,
+          analyserNode: AnalyserNode,
+          audioElement: HTMLAudioElement,
+        ) => {
+          startExportAnimation(analyserNode, audioElement)
         },
         stopExportVisualization: () => {
           cancelAnimationFrame(exportAnimationRef.current)
+          exportAudioRef.current = null
         },
         getAudioFile: () => audioFile,
       }),
-      [drawVisualizationWithAnalyser, audioFile],
+      [startExportAnimation, audioFile],
     )
 
     useEffect(() => {
@@ -431,61 +656,42 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
     }, [aspectRatio, canvasRef])
 
     useEffect(() => {
-      if (!audioFile || isPlaying) return
-      const canvas = canvasRef.current
-      if (!canvas) return
+      if (!audioFile) {
+        const canvas = canvasRef.current
+        if (!canvas) return
+        const ctx = canvas.getContext("2d")
+        if (!ctx) return
 
-      const ctx = canvas.getContext("2d")
-      if (!ctx) return
+        ctx.fillStyle = "#0a0a0f"
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
 
-      ctx.fillStyle = "rgba(10, 10, 15, 1)"
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-
-      const gradient = ctx.createLinearGradient(0, 0, canvas.width, canvas.height)
-      gradient.addColorStop(0, "rgba(139, 92, 246, 0.1)")
-      gradient.addColorStop(1, "rgba(6, 182, 212, 0.1)")
-      ctx.fillStyle = gradient
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-
-      ctx.fillStyle = "rgba(139, 92, 246, 0.3)"
-      ctx.font = "16px Geist, sans-serif"
-      ctx.textAlign = "center"
-      ctx.fillText("Press play to start visualization", canvas.width / 2, canvas.height / 2)
-    }, [audioFile, canvasRef, isPlaying])
+        ctx.fillStyle = "rgba(139, 92, 246, 0.3)"
+        ctx.font = "16px Geist, sans-serif"
+        ctx.textAlign = "center"
+        ctx.textBaseline = "middle"
+        ctx.fillText("Upload audio to start", canvas.width / 2, canvas.height / 2)
+      }
+    }, [audioFile, canvasRef])
 
     return (
-      <div className="space-y-4">
+      <div className="space-y-3">
         <div
           ref={containerRef}
           className={cn(
-            "relative rounded-xl overflow-hidden border border-border/50 backdrop-blur-sm bg-card/30",
+            "relative rounded-xl overflow-hidden border border-border/50 bg-black/50",
             aspectRatio === "9:16" && "flex justify-center",
           )}
         >
-          <canvas
-            ref={canvasRef}
-            className="block"
-            style={{ background: "linear-gradient(135deg, #0a0a0f 0%, #1a1025 100%)" }}
-          />
-          {!audioFile && (
-            <div className="absolute inset-0 flex items-center justify-center text-muted-foreground">
-              <p>Upload an audio file to start</p>
-            </div>
-          )}
+          <canvas ref={canvasRef} className="block" />
         </div>
 
         {audioFile && (
-          <div className="flex items-center gap-4 p-4 rounded-xl border border-border/50 backdrop-blur-sm bg-card/30">
-            <Button
-              size="icon"
-              variant="ghost"
-              onClick={togglePlay}
-              className="h-10 w-10 rounded-full bg-primary/20 hover:bg-primary/30 text-primary"
-            >
-              {isPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5 ml-0.5" />}
+          <div className="flex items-center gap-3 p-2 rounded-lg bg-card/30 border border-border/50">
+            <Button onClick={togglePlay} variant="ghost" size="icon" className="h-8 w-8 shrink-0">
+              {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
             </Button>
 
-            <span className="text-sm text-muted-foreground w-12 text-right font-mono">{formatTime(currentTime)}</span>
+            <span className="text-xs text-muted-foreground w-10 shrink-0">{formatTime(currentTime)}</span>
 
             <Slider
               value={[currentTime]}
@@ -495,14 +701,9 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
               className="flex-1"
             />
 
-            <span className="text-sm text-muted-foreground w-12 font-mono">{formatTime(duration)}</span>
+            <span className="text-xs text-muted-foreground w-10 shrink-0">{formatTime(duration)}</span>
 
-            <Button
-              size="icon"
-              variant="ghost"
-              onClick={() => setIsMuted(!isMuted)}
-              className="h-8 w-8 text-muted-foreground hover:text-foreground"
-            >
+            <Button onClick={() => setIsMuted(!isMuted)} variant="ghost" size="icon" className="h-8 w-8 shrink-0">
               {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
             </Button>
 
@@ -510,11 +711,8 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
               value={[isMuted ? 0 : volume]}
               max={1}
               step={0.01}
-              onValueChange={(v) => {
-                setVolume(v[0])
-                setIsMuted(false)
-              }}
-              className="w-20"
+              onValueChange={(value) => setVolume(value[0])}
+              className="w-16 shrink-0"
             />
           </div>
         )}

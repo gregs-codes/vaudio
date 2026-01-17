@@ -33,34 +33,37 @@ export function ExportControls({ canvasRef, visualizerRef, audioFile, disabled }
     try {
       const stream = canvas.captureStream(30)
 
+      const exportAudio = new Audio()
+      exportAudio.src = URL.createObjectURL(audioFile)
+      exportAudio.muted = true // Mute playback to speakers
+      await new Promise<void>((resolve) => {
+        exportAudio.onloadedmetadata = () => resolve()
+      })
+
       const exportAudioContext = new AudioContext()
-      const audioBuffer = await audioFile.arrayBuffer()
-      const decodedAudio = await exportAudioContext.decodeAudioData(audioBuffer)
 
       // Create analyser for visualization data
       const exportAnalyser = exportAudioContext.createAnalyser()
-      exportAnalyser.fftSize = 256
+      exportAnalyser.fftSize = 2048 // Match the playback FFT size
 
-      // Create media stream destination for recording (silent to speakers)
+      // Create media stream destination for recording
       const dest = exportAudioContext.createMediaStreamDestination()
 
-      // Create buffer source
-      const source = exportAudioContext.createBufferSource()
-      source.buffer = decodedAudio
+      // Create source from the audio element
+      const source = exportAudioContext.createMediaElementSource(exportAudio)
 
-      // Connect: source -> analyser -> destination (for recording only, NOT to speakers)
+      // Connect: source -> analyser -> destination (for recording only)
       source.connect(exportAnalyser)
       exportAnalyser.connect(dest)
       // NOTE: We do NOT connect to exportAudioContext.destination to avoid playing audio
 
-      // Add audio track from the silent recording destination to the stream
+      // Add audio track from the recording destination to the stream
       const audioTrack = dest.stream.getAudioTracks()[0]
       if (audioTrack) {
         stream.addTrack(audioTrack)
       }
 
-      // Start the visualization using the export audio context's analyser
-      visualizer.startExportVisualization(exportAudioContext, exportAnalyser)
+      visualizer.startExportVisualization(exportAudioContext, exportAnalyser, exportAudio)
 
       const mimeType = format === "mp4" ? "video/mp4;codecs=avc1.42E01E,mp4a.40.2" : "video/webm;codecs=vp9,opus"
       const supportedMimeType = MediaRecorder.isTypeSupported(mimeType) ? mimeType : "video/webm;codecs=vp9"
@@ -86,17 +89,18 @@ export function ExportControls({ canvasRef, visualizerRef, audioFile, disabled }
         a.download = `visualizer-${Date.now()}.${actualFormat}`
         a.click()
         URL.revokeObjectURL(url)
+        URL.revokeObjectURL(exportAudio.src)
         setIsExporting(false)
         setProgress(0)
         visualizer.stopExportVisualization()
         exportAudioContext.close()
       }
 
-      // Start the audio source and recording
-      source.start(0)
+      // Start the audio and recording
+      await exportAudio.play()
       mediaRecorder.start(100)
 
-      const duration = decodedAudio.duration * 1000
+      const duration = exportAudio.duration * 1000
       const startTime = Date.now()
 
       const updateProgress = () => {
@@ -110,10 +114,18 @@ export function ExportControls({ canvasRef, visualizerRef, audioFile, disabled }
       }
       updateProgress()
 
-      setTimeout(() => {
+      // Stop when audio ends
+      exportAudio.onended = () => {
         mediaRecorder.stop()
-        source.stop()
-      }, duration)
+      }
+
+      // Fallback timeout
+      setTimeout(() => {
+        if (mediaRecorder.state === "recording") {
+          mediaRecorder.stop()
+          exportAudio.pause()
+        }
+      }, duration + 500)
     } catch (error) {
       console.error("Export failed:", error)
       setIsExporting(false)
