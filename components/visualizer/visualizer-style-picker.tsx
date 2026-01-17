@@ -1,31 +1,36 @@
 "use client"
 
 import type React from "react"
-
-import { Shuffle, BarChart3, Waves, Circle, Sparkles, Activity, Check, ChevronDown } from "lucide-react"
+import { Shuffle, BarChart3, Waves, Circle, Sparkles, Activity, Users } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { useState } from "react"
 
-export type VisualizerStyle = "random" | "bars" | "wave" | "circular" | "particles" | "vu-meter"
+export type VisualizerStyle = "random" | "bars" | "wave" | "circular" | "particles" | "vu-meter" | "dancers" | "spheres"
 export type FrequencyBand = "full" | "bass" | "mid" | "vocal" | "treble"
 
-export interface StyleConfig {
+export interface VisualizerSlot {
+  id: string
   style: VisualizerStyle
   frequency: FrequencyBand
+  peakColor?: string
+  highColor?: string
+  midColor?: string
+  lowColor?: string
 }
 
 interface VisualizerStylePickerProps {
-  value: StyleConfig[]
-  onChange: (value: StyleConfig[]) => void
+  slots: VisualizerSlot[]
+  onChange: (slots: VisualizerSlot[]) => void
 }
 
-const styles: { value: VisualizerStyle; label: string; icon: React.ReactNode }[] = [
+const visualizerStyles: { value: VisualizerStyle; label: string; icon: React.ReactNode }[] = [
   { value: "random", label: "Random", icon: <Shuffle className="w-4 h-4" /> },
   { value: "bars", label: "Bars", icon: <BarChart3 className="w-4 h-4" /> },
   { value: "wave", label: "Wave", icon: <Waves className="w-4 h-4" /> },
   { value: "circular", label: "Circular", icon: <Circle className="w-4 h-4" /> },
   { value: "particles", label: "Particles", icon: <Sparkles className="w-4 h-4" /> },
   { value: "vu-meter", label: "VU Meter", icon: <Activity className="w-4 h-4" /> },
+  { value: "dancers", label: "Dancers", icon: <Users className="w-4 h-4" /> },
+  { value: "spheres", label: "Spheres", icon: <Circle className="w-4 h-4" /> },
 ]
 
 const frequencies: { value: FrequencyBand; label: string; range: string }[] = [
@@ -36,110 +41,116 @@ const frequencies: { value: FrequencyBand; label: string; range: string }[] = [
   { value: "treble", label: "Treble", range: "6k-20kHz" },
 ]
 
-const MAX_SELECTIONS = 4
+export function VisualizerStylePicker({ slots, onChange }: VisualizerStylePickerProps) {
+  const handleCountChange = (count: 1 | 2 | 4) => {
+    const currentCount = slots.length
+    if (count === currentCount) return
 
-export function VisualizerStylePicker({ value, onChange }: VisualizerStylePickerProps) {
-  const [expandedStyle, setExpandedStyle] = useState<VisualizerStyle | null>(null)
-
-  const isSelected = (styleValue: VisualizerStyle) => value.some((v) => v.style === styleValue)
-  const getFrequency = (styleValue: VisualizerStyle) => value.find((v) => v.style === styleValue)?.frequency || "full"
-
-  const handleToggle = (styleValue: VisualizerStyle) => {
-    if (styleValue === "random") {
-      onChange([{ style: "random", frequency: "full" }])
-      setExpandedStyle(null)
-      return
-    }
-
-    if (value.some((v) => v.style === "random")) {
-      onChange([{ style: styleValue, frequency: "full" }])
-      setExpandedStyle(styleValue)
-      return
-    }
-
-    if (isSelected(styleValue)) {
-      if (value.length === 1) return
-      onChange(value.filter((v) => v.style !== styleValue))
-      if (expandedStyle === styleValue) setExpandedStyle(null)
-    } else {
-      let newValue = [...value, { style: styleValue, frequency: "full" as FrequencyBand }]
-      if (newValue.length > MAX_SELECTIONS) {
-        // Remove the first (oldest) selection to make room
-        newValue = newValue.slice(1)
+    if (count > currentCount) {
+      const newSlots = [...slots]
+      for (let i = currentCount; i < count; i++) {
+        newSlots.push({
+          id: `slot-${i}`,
+          style: "bars",
+          frequency: "full",
+          peakColor: "#ff00ff",
+          highColor: "#00ffff",
+          midColor: "#00ff00",
+          lowColor: "#ff0000",
+        })
       }
-      onChange(newValue)
-      setExpandedStyle(styleValue)
+      onChange(newSlots)
+    } else {
+      onChange(slots.slice(0, count))
     }
   }
 
-  const handleFrequencyChange = (styleValue: VisualizerStyle, freq: FrequencyBand) => {
-    onChange(value.map((v) => (v.style === styleValue ? { ...v, frequency: freq } : v)))
+  const handleSlotChange = (slotId: string, updates: Partial<VisualizerSlot>) => {
+    onChange(slots.map((slot) => (slot.id === slotId ? { ...slot, ...updates } : slot)))
   }
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between">
-        <p className="text-xs text-muted-foreground">Select styles and set frequency bands</p>
-        <span className="text-xs text-muted-foreground">
-          {value.some((v) => v.style === "random") ? "Random" : `${value.length}/${MAX_SELECTIONS}`}
-        </span>
-      </div>
+    <div className="space-y-4">
+      {/* Count Selector */}
       <div className="space-y-2">
-        {styles.map((style) => {
-          const selected = isSelected(style.value)
-          const expanded = expandedStyle === style.value && selected && style.value !== "random"
-
-          return (
-            <div key={style.value} className="space-y-1">
-              <button
-                onClick={() => handleToggle(style.value)}
-                className={cn(
-                  "w-full flex items-center gap-3 px-3 py-2 rounded-lg border transition-all",
-                  selected
-                    ? "border-primary bg-primary/10 text-foreground"
-                    : "border-border/50 bg-card/30 text-muted-foreground hover:border-border hover:bg-card/50",
-                )}
-              >
-                {selected && <Check className="w-3 h-3 text-primary" />}
-                {style.icon}
-                <span className="text-sm font-medium flex-1 text-left">{style.label}</span>
-                {selected && style.value !== "random" && (
-                  <span className="text-xs text-muted-foreground">{getFrequency(style.value)}</span>
-                )}
-                {selected && style.value !== "random" && (
-                  <ChevronDown
-                    className={cn("w-4 h-4 transition-transform", expanded && "rotate-180")}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setExpandedStyle(expanded ? null : style.value)
-                    }}
-                  />
-                )}
-              </button>
-
-              {expanded && (
-                <div className="flex gap-1 pl-6">
-                  {frequencies.map((freq) => (
-                    <button
-                      key={freq.value}
-                      type="button"
-                      onClick={() => handleFrequencyChange(style.value, freq.value)}
-                      className={cn(
-                        "flex-1 px-2 py-1 text-xs rounded border transition-all",
-                        getFrequency(style.value) === freq.value
-                          ? "border-primary bg-primary/10 text-foreground"
-                          : "border-border/50 bg-card/30 text-muted-foreground hover:bg-card/50",
-                      )}
-                      title={freq.range}
-                    >
-                      {freq.label}
-                    </button>
-                  ))}
-                </div>
+        <p className="text-xs text-muted-foreground">Select number of visualizers</p>
+        <div className="grid grid-cols-3 gap-2">
+          {[1, 2, 4].map((count) => (
+            <button
+              key={count}
+              onClick={() => handleCountChange(count as 1 | 2 | 4)}
+              className={cn(
+                "px-3 py-2 rounded-lg border text-sm font-medium transition-all",
+                slots.length === count
+                  ? "border-primary bg-primary/10 text-foreground"
+                  : "border-border/50 bg-card/30 text-muted-foreground hover:border-border hover:bg-card/50",
               )}
+            >
+              {count}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Slot Configuration */}
+      <div className="space-y-3">
+        {slots.map((slot, index) => (
+          <div key={slot.id} className="border border-border/50 rounded-lg p-3 bg-card/20 space-y-2">
+            <p className="text-xs font-medium text-muted-foreground">Slot {index + 1}</p>
+
+            {/* Visualizer Type */}
+            <div>
+              <label className="text-xs text-muted-foreground mb-1 block">Visualizer Type</label>
+              <select
+                value={slot.style}
+                onChange={(e) => handleSlotChange(slot.id, { style: e.target.value as VisualizerStyle })}
+                className="w-full px-2 py-1.5 rounded border border-border/50 bg-background text-sm text-foreground"
+              >
+                {visualizerStyles.map((style) => (
+                  <option key={style.value} value={style.value}>
+                    {style.label}
+                  </option>
+                ))}
+              </select>
             </div>
-          )
-        })}
+
+            {/* Frequency Band */}
+            <div>
+              <label className="text-xs text-muted-foreground mb-1 block">Frequency Band</label>
+              <select
+                value={slot.frequency}
+                onChange={(e) => handleSlotChange(slot.id, { frequency: e.target.value as FrequencyBand })}
+                className="w-full px-2 py-1.5 rounded border border-border/50 bg-background text-sm text-foreground"
+              >
+                {frequencies.map((freq) => (
+                  <option key={freq.value} value={freq.value}>
+                    {freq.label} ({freq.range})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Colors */}
+            <div className="grid grid-cols-4 gap-2">
+              {[
+                { key: "peakColor", label: "Peak", default: "#ff00ff" },
+                { key: "highColor", label: "High", default: "#00ffff" },
+                { key: "midColor", label: "Mid", default: "#00ff00" },
+                { key: "lowColor", label: "Low", default: "#ff0000" },
+              ].map(({ key, label, default: defaultColor }) => (
+                <div key={key} className="flex flex-col gap-1">
+                  <label className="text-xs text-muted-foreground">{label}</label>
+                  <input
+                    type="color"
+                    value={(slot as any)[key] || defaultColor}
+                    onChange={(e) => handleSlotChange(slot.id, { [key]: e.target.value })}
+                    className="w-full h-8 rounded cursor-pointer border border-border/50"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   )

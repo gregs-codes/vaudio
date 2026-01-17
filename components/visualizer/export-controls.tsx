@@ -9,68 +9,103 @@ import { cn } from "@/lib/utils"
 import type { VisualizerCanvasHandle } from "./visualizer-canvas"
 
 export type ExportFormat = "webm" | "mp4"
+export type VideoQuality = "high" | "medium" | "low"
+export type AudioQuality = "high" | "medium" | "low"
+export type ExportResolution = "360p" | "480p" | "720p" | "1080p"
 
 interface ExportControlsProps {
   canvasRef: React.RefObject<HTMLCanvasElement | null>
   visualizerRef: React.RefObject<VisualizerCanvasHandle | null>
   audioFile: File | null
   disabled?: boolean
+  onExportStateChange?: (isExporting: boolean) => void
 }
 
-export function ExportControls({ canvasRef, visualizerRef, audioFile, disabled }: ExportControlsProps) {
+const QUALITY_SETTINGS = {
+  video: {
+    high: 8000000,
+    medium: 4000000,
+    low: 2000000,
+  },
+  audio: {
+    high: 192000,
+    medium: 128000,
+    low: 64000,
+  },
+}
+
+const RESOLUTION_SETTINGS = {
+  "360p": { width: 640, height: 360 },
+  "480p": { width: 854, height: 480 },
+  "720p": { width: 1280, height: 720 },
+  "1080p": { width: 1920, height: 1080 },
+}
+
+export function ExportControls({
+  canvasRef,
+  visualizerRef,
+  audioFile,
+  disabled,
+  onExportStateChange,
+}: ExportControlsProps) {
   const [isExporting, setIsExporting] = useState(false)
   const [progress, setProgress] = useState(0)
-  const [format, setFormat] = useState<ExportFormat>("mp4")
+  const [format, setFormat] = useState<ExportFormat>("webm")
+  const [videoQuality, setVideoQuality] = useState<VideoQuality>("high")
+  const [audioQuality, setAudioQuality] = useState<AudioQuality>("high")
+  const [resolution, setResolution] = useState<ExportResolution>("720p")
 
   const handleExport = useCallback(async () => {
-    const canvas = canvasRef.current
+    const sourceCanvas = canvasRef.current
     const visualizer = visualizerRef.current
-    if (!canvas || !audioFile || !visualizer) return
+    if (!sourceCanvas || !audioFile || !visualizer) return
 
     setIsExporting(true)
+    onExportStateChange?.(true)
     setProgress(0)
 
     try {
-      const stream = canvas.captureStream(30)
+      const resSettings = RESOLUTION_SETTINGS[resolution]
+      const exportCanvas = document.createElement("canvas")
+      exportCanvas.width = resSettings.width
+      exportCanvas.height = resSettings.height
 
-      const exportAudio = new Audio()
-      exportAudio.src = URL.createObjectURL(audioFile)
-      exportAudio.muted = true // Mute playback to speakers
-      await new Promise<void>((resolve) => {
-        exportAudio.onloadedmetadata = () => resolve()
-      })
+      const videoStream = exportCanvas.captureStream(30)
 
       const exportAudioContext = new AudioContext()
-
-      // Create analyser for visualization data
       const exportAnalyser = exportAudioContext.createAnalyser()
-      exportAnalyser.fftSize = 2048 // Match the playback FFT size
+      exportAnalyser.fftSize = 2048
 
-      // Create media stream destination for recording
-      const dest = exportAudioContext.createMediaStreamDestination()
+      const arrayBuffer = await audioFile.arrayBuffer()
+      const audioBuffer = await exportAudioContext.decodeAudioData(arrayBuffer)
 
-      // Create source from the audio element
-      const source = exportAudioContext.createMediaElementSource(exportAudio)
+      const bufferSource = exportAudioContext.createBufferSource()
+      bufferSource.buffer = audioBuffer
+      bufferSource.connect(exportAnalyser)
 
-      // Connect: source -> analyser -> destination (for recording only)
-      source.connect(exportAnalyser)
-      exportAnalyser.connect(dest)
-      // NOTE: We do NOT connect to exportAudioContext.destination to avoid playing audio
+      const audioDestination = exportAudioContext.createMediaStreamDestination()
+      bufferSource.connect(audioDestination)
+      // NOTE: We do NOT connect to exportAudioContext.destination - this keeps it silent!
 
-      // Add audio track from the recording destination to the stream
-      const audioTrack = dest.stream.getAudioTracks()[0]
-      if (audioTrack) {
-        stream.addTrack(audioTrack)
-      }
+      const fakeAudioElement = {
+        currentTime: 0,
+        duration: audioBuffer.duration,
+      } as HTMLAudioElement
 
-      visualizer.startExportVisualization(exportAudioContext, exportAnalyser, exportAudio)
+      const combinedStream = new MediaStream()
+      videoStream.getVideoTracks().forEach((track) => combinedStream.addTrack(track))
+      audioDestination.stream.getAudioTracks().forEach((track) => combinedStream.addTrack(track))
 
-      const mimeType = format === "mp4" ? "video/mp4;codecs=avc1.42E01E,mp4a.40.2" : "video/webm;codecs=vp9,opus"
-      const supportedMimeType = MediaRecorder.isTypeSupported(mimeType) ? mimeType : "video/webm;codecs=vp9"
+      visualizer.startExportVisualization(exportAudioContext, exportAnalyser, fakeAudioElement, exportCanvas)
 
-      const mediaRecorder = new MediaRecorder(stream, {
-        mimeType: supportedMimeType,
-        videoBitsPerSecond: 8000000,
+      const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus")
+        ? "video/webm;codecs=vp8,opus"
+        : "video/webm"
+
+      const mediaRecorder = new MediaRecorder(combinedStream, {
+        mimeType,
+        videoBitsPerSecond: QUALITY_SETTINGS.video[videoQuality],
+        audioBitsPerSecond: QUALITY_SETTINGS.audio[audioQuality],
       })
 
       const chunks: Blob[] = []
@@ -80,33 +115,34 @@ export function ExportControls({ canvasRef, visualizerRef, audioFile, disabled }
         }
       }
 
+      const duration = audioBuffer.duration * 1000
+      const startTime = Date.now()
+
       mediaRecorder.onstop = () => {
-        const actualFormat = supportedMimeType.includes("mp4") ? "mp4" : "webm"
-        const blob = new Blob(chunks, { type: supportedMimeType.split(";")[0] })
+        const blob = new Blob(chunks, { type: "video/webm" })
         const url = URL.createObjectURL(blob)
         const a = document.createElement("a")
         a.href = url
-        a.download = `visualizer-${Date.now()}.${actualFormat}`
+        a.download = `visualizer-${Date.now()}.webm`
         a.click()
         URL.revokeObjectURL(url)
-        URL.revokeObjectURL(exportAudio.src)
         setIsExporting(false)
+        onExportStateChange?.(false)
         setProgress(0)
         visualizer.stopExportVisualization()
         exportAudioContext.close()
       }
 
-      // Start the audio and recording
-      await exportAudio.play()
       mediaRecorder.start(100)
-
-      const duration = exportAudio.duration * 1000
-      const startTime = Date.now()
+      bufferSource.start(0)
 
       const updateProgress = () => {
         const elapsed = Date.now() - startTime
         const currentProgress = Math.min((elapsed / duration) * 100, 100)
         setProgress(currentProgress)
+
+        // Update fake audio element time for countdown display
+        ;(fakeAudioElement as { currentTime: number }).currentTime = elapsed / 1000
 
         if (elapsed < duration) {
           requestAnimationFrame(updateProgress)
@@ -114,43 +150,108 @@ export function ExportControls({ canvasRef, visualizerRef, audioFile, disabled }
       }
       updateProgress()
 
-      // Stop when audio ends
-      exportAudio.onended = () => {
-        mediaRecorder.stop()
+      bufferSource.onended = () => {
+        setTimeout(() => {
+          if (mediaRecorder.state === "recording") {
+            mediaRecorder.stop()
+          }
+        }, 100)
       }
 
-      // Fallback timeout
       setTimeout(() => {
         if (mediaRecorder.state === "recording") {
           mediaRecorder.stop()
-          exportAudio.pause()
+          bufferSource.stop()
         }
-      }, duration + 500)
+      }, duration + 1000)
     } catch (error) {
-      console.error("Export failed:", error)
+      console.error("[v0] Export failed:", error)
       setIsExporting(false)
+      onExportStateChange?.(false)
       visualizerRef.current?.stopExportVisualization()
     }
-  }, [canvasRef, visualizerRef, audioFile, format])
+  }, [canvasRef, visualizerRef, audioFile, videoQuality, audioQuality, resolution, onExportStateChange])
 
   return (
     <div className="space-y-4">
+      {/* Format Selection - simplified to just WebM since MP4 has issues */}
       <div className="flex gap-2">
-        {(["mp4", "webm"] as const).map((f) => (
-          <button
-            key={f}
-            onClick={() => setFormat(f)}
-            disabled={isExporting}
-            className={cn(
-              "flex-1 px-3 py-2 text-sm font-medium rounded-lg border transition-all uppercase",
-              format === f
-                ? "border-primary bg-primary/10 text-foreground"
-                : "border-border/50 bg-card/30 text-muted-foreground hover:bg-card/50",
-            )}
-          >
-            {f}
-          </button>
-        ))}
+        <button
+          onClick={() => setFormat("webm")}
+          disabled={isExporting}
+          className={cn(
+            "flex-1 px-3 py-2 text-sm font-medium rounded-lg border transition-all uppercase",
+            "border-primary bg-primary/10 text-foreground",
+          )}
+        >
+          WebM
+        </button>
+      </div>
+
+      {/* Resolution Selection */}
+      <div className="space-y-1.5">
+        <label className="text-xs font-medium text-muted-foreground">Resolution</label>
+        <div className="grid grid-cols-2 gap-2">
+          {(["360p", "480p", "720p", "1080p"] as const).map((res) => (
+            <button
+              key={res}
+              onClick={() => setResolution(res)}
+              disabled={isExporting}
+              className={cn(
+                "px-3 py-2 text-xs font-medium rounded-lg border transition-all",
+                resolution === res
+                  ? "border-primary bg-primary/10 text-foreground"
+                  : "border-border/50 bg-card/30 text-muted-foreground hover:bg-card/50",
+              )}
+            >
+              {res}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Video Quality Selection */}
+      <div className="space-y-1.5">
+        <label className="text-xs font-medium text-muted-foreground">Video Quality</label>
+        <div className="grid grid-cols-3 gap-2">
+          {(["low", "medium", "high"] as const).map((q) => (
+            <button
+              key={q}
+              onClick={() => setVideoQuality(q)}
+              disabled={isExporting}
+              className={cn(
+                "px-3 py-2 text-xs font-medium rounded-lg border transition-all capitalize",
+                videoQuality === q
+                  ? "border-primary bg-primary/10 text-foreground"
+                  : "border-border/50 bg-card/30 text-muted-foreground hover:bg-card/50",
+              )}
+            >
+              {q}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Audio Quality Selection */}
+      <div className="space-y-1.5">
+        <label className="text-xs font-medium text-muted-foreground">Audio Quality</label>
+        <div className="grid grid-cols-3 gap-2">
+          {(["low", "medium", "high"] as const).map((q) => (
+            <button
+              key={q}
+              onClick={() => setAudioQuality(q)}
+              disabled={isExporting}
+              className={cn(
+                "px-3 py-2 text-xs font-medium rounded-lg border transition-all capitalize",
+                audioQuality === q
+                  ? "border-primary bg-primary/10 text-foreground"
+                  : "border-border/50 bg-card/30 text-muted-foreground hover:bg-card/50",
+              )}
+            >
+              {q}
+            </button>
+          ))}
+        </div>
       </div>
 
       <Button
@@ -177,9 +278,7 @@ export function ExportControls({ canvasRef, visualizerRef, audioFile, disabled }
         </div>
       )}
 
-      <p className="text-xs text-center text-muted-foreground">
-        {format === "mp4" ? "MP4 (H.264) - Best compatibility" : "WebM (VP9) - Smaller file size"}
-      </p>
+      <p className="text-xs text-center text-muted-foreground">WebM (VP8/Opus) - Good quality, wide compatibility</p>
     </div>
   )
 }
