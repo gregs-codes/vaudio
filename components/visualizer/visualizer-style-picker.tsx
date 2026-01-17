@@ -6,11 +6,13 @@ import { cn } from "@/lib/utils"
 
 export type VisualizerStyle = "random" | "bars" | "wave" | "circular" | "particles" | "vu-meter" | "dancers" | "spheres"
 export type FrequencyBand = "full" | "bass" | "mid" | "vocal" | "treble"
+export type VisualizerTheme = "basic" | "electronic" | "mellow" | "dark"
 
 export interface VisualizerSlot {
   id: string
   style: VisualizerStyle
   frequency: FrequencyBand
+  theme?: VisualizerTheme
   peakColor?: string
   highColor?: string
   midColor?: string
@@ -41,6 +43,13 @@ const frequencies: { value: FrequencyBand; label: string; range: string }[] = [
   { value: "treble", label: "Treble", range: "6k-20kHz" },
 ]
 
+const colorThemes = {
+  basic: { peak: "#ff00ff", high: "#00ffff", mid: "#00ff00", low: "#ff0000" },
+  electronic: { peak: "#ff006e", high: "#0ff", mid: "#7b2cbf", low: "#9d4edd" },
+  mellow: { peak: "#ff9a76", high: "#ffc75f", mid: "#845ec2", low: "#d65db1" },
+  dark: { peak: "#b0b0b0", high: "#808080", mid: "#606060", low: "#a9a9a9" }, // Changed to grey tones instead of black
+}
+
 export function VisualizerStylePicker({ slots, onChange }: VisualizerStylePickerProps) {
   const handleCountChange = (count: 1 | 2 | 4) => {
     const currentCount = slots.length
@@ -53,6 +62,7 @@ export function VisualizerStylePicker({ slots, onChange }: VisualizerStylePicker
           id: `slot-${i}`,
           style: "bars",
           frequency: "full",
+          theme: "basic",
           peakColor: "#ff00ff",
           highColor: "#00ffff",
           midColor: "#00ff00",
@@ -67,6 +77,17 @@ export function VisualizerStylePicker({ slots, onChange }: VisualizerStylePicker
 
   const handleSlotChange = (slotId: string, updates: Partial<VisualizerSlot>) => {
     onChange(slots.map((slot) => (slot.id === slotId ? { ...slot, ...updates } : slot)))
+  }
+
+  const handleThemeChange = (slotId: string, theme: VisualizerTheme) => {
+    const themeColors = colorThemes[theme]
+    handleSlotChange(slotId, {
+      theme,
+      peakColor: themeColors.peak,
+      highColor: themeColors.high,
+      midColor: themeColors.mid,
+      lowColor: themeColors.low,
+    })
   }
 
   return (
@@ -128,6 +149,27 @@ export function VisualizerStylePicker({ slots, onChange }: VisualizerStylePicker
                   </option>
                 ))}
               </select>
+            </div>
+
+            {/* Theme Selector */}
+            <div>
+              <label className="text-xs text-muted-foreground mb-1 block">Color Theme</label>
+              <div className="grid grid-cols-4 gap-1">
+                {(Object.keys(colorThemes) as VisualizerTheme[]).map((theme) => (
+                  <button
+                    key={theme}
+                    onClick={() => handleThemeChange(slot.id, theme)}
+                    className={cn(
+                      "px-2 py-1 rounded text-xs font-medium border transition-all capitalize",
+                      slot.theme === theme
+                        ? "border-primary bg-primary/20 text-foreground"
+                        : "border-border/50 bg-card/50 text-muted-foreground hover:bg-card/70",
+                    )}
+                  >
+                    {theme}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Colors */}

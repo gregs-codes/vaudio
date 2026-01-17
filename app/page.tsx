@@ -79,12 +79,7 @@ export default function VisualizerPage() {
               canvasRef={canvasRef}
               textSettings={textSettings}
               backgroundColor={backgroundColor}
-              frequencyColors={{
-                peak: visualizerSlots[0]?.peakColor || "#ff00ff",
-                high: visualizerSlots[0]?.highColor || "#00ffff",
-                mid: visualizerSlots[0]?.midColor || "#00ff00",
-                low: visualizerSlots[0]?.lowColor || "#ff0000",
-              }}
+              visualizerSlots={visualizerSlots}
             />
 
             {/* Player - Below preview */}
