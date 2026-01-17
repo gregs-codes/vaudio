@@ -18,6 +18,7 @@ interface VisualizerCanvasProps {
   canvasRef: React.RefObject<HTMLCanvasElement | null>
   textSettings: TextOverlaySettings
   backgroundColor: string
+  visualizerSlots: any[] | null
 }
 
 export interface VisualizerCanvasHandle {
@@ -143,7 +144,7 @@ const drawMiniVUMeter = (
 }
 
 export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCanvasProps>(
-  ({ audioFile, aspectRatio, styles, canvasRef, textSettings, backgroundColor }, ref) => {
+  ({ audioFile, aspectRatio, styles, canvasRef, textSettings, backgroundColor, visualizerSlots }, ref) => {
     const containerRef = useRef<HTMLDivElement>(null)
     const audioRef = useRef<HTMLAudioElement | null>(null)
     const audioContextRef = useRef<AudioContext | null>(null)
@@ -305,6 +306,35 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
       [],
     )
 
+    const getColor = useCallback(
+      (value: number, slotIndex: number) => {
+        if (!visualizerSlots || slotIndex >= visualizerSlots.length) {
+          return "#8b5cf6" // Fallback color
+        }
+
+        const slot = visualizerSlots[slotIndex]
+        if (!slot || !slot.colors) {
+          return "#8b5cf6" // Fallback if colors not set
+        }
+
+        const colors = slot.colors
+
+        // Normalize value to 0-1 if needed
+        const normalizedValue = Math.max(0, Math.min(1, value))
+
+        if (normalizedValue > 0.75) {
+          return colors.peak || "#ff0080"
+        } else if (normalizedValue > 0.5) {
+          return colors.high || "#00ffff"
+        } else if (normalizedValue > 0.25) {
+          return colors.mid || "#8b5cf6"
+        } else {
+          return colors.low || "#0080ff"
+        }
+      },
+      [visualizerSlots],
+    )
+
     const drawSingleVisualizer = useCallback(
       (
         ctx: CanvasRenderingContext2D,
@@ -317,6 +347,8 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
         height: number,
         sampleRate: number,
         showLabel: boolean,
+        slotIndex: number,
+        getColor: (value: number, slotIndex: number) => string,
       ) => {
         ctx.save()
         ctx.beginPath()
@@ -330,25 +362,25 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
 
         switch (style) {
           case "bars":
-            drawBarsVisualizer(ctx, x, y, width, height, filteredData)
+            drawBarsVisualizer(ctx, x, y, width, height, filteredData, slotIndex, getColor)
             break
           case "wave":
-            drawWaveVisualizer(ctx, x, y, width, height, filteredData)
+            drawWaveVisualizer(ctx, x, y, width, height, filteredData, slotIndex, getColor)
             break
           case "circular":
-            drawCircularVisualizer(ctx, x, y, width, height, filteredData, time)
+            drawCircularVisualizer(ctx, x, y, width, height, filteredData, time, slotIndex, getColor)
             break
           case "particles":
-            drawParticlesVisualizer(ctx, x, y, width, height, filteredData, time)
+            drawParticlesVisualizer(ctx, x, y, width, height, filteredData, time, slotIndex, getColor)
             break
           case "dancers":
-            drawDancersVisualizer(ctx, x, y, width, height, filteredData, time)
+            drawDancersVisualizer(ctx, x, y, width, height, filteredData, time, slotIndex, getColor)
             break
           case "vu":
-            drawVUMeterVisualizer(ctx, x, y, width, height, filteredData)
+            drawVUMeterVisualizer(ctx, x, y, width, height, filteredData, slotIndex, getColor)
             break
           case "spheres":
-            drawSpheresVisualizer(ctx, x, y, width, height, filteredData, time)
+            drawSpheresVisualizer(ctx, x, y, width, height, filteredData, time, slotIndex, getColor)
             break
         }
 
@@ -469,6 +501,8 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
             canvas.height,
             sampleRate,
             false,
+            0,
+            getColor,
           )
         } else if (count === 2) {
           const cellWidth = canvas.width / 2
@@ -489,6 +523,8 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
               canvas.height,
               sampleRate,
               true,
+              index,
+              getColor,
             )
           })
         } else if (count === 4) {
@@ -516,6 +552,8 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
               cellHeight,
               sampleRate,
               true,
+              index,
+              getColor,
             )
           })
         }
@@ -524,7 +562,7 @@ export const VisualizerCanvas = forwardRef<VisualizerCanvasHandle, VisualizerCan
         const remaining = audioDuration - audioCurrentTime
         drawTextOverlays(ctx, canvas.width, canvas.height, dataArray, remaining)
       },
-      [canvasRef, getActualStyles, drawSingleVisualizer, drawTextOverlays, backgroundColor],
+      [canvasRef, getActualStyles, drawSingleVisualizer, drawTextOverlays, backgroundColor, getColor],
     )
 
     const startPlaybackAnimation = useCallback(
@@ -682,21 +720,19 @@ const drawBarsVisualizer = (
   width: number,
   height: number,
   dataArray: Uint8Array,
+  slotIndex: number,
+  getColor: (value: number, slotIndex: number) => string,
 ) => {
   const barCount = Math.min(64, dataArray.length)
   const barWidth = width / barCount
   const barGap = 2
 
   for (let i = 0; i < barCount; i++) {
-    const value = dataArray[Math.floor((i / barCount) * dataArray.length)]
-    const barHeight = (value / 255) * height * 0.8
+    const value = dataArray[Math.floor((i / barCount) * dataArray.length)] / 255
+    const barHeight = value * height * 0.8
 
-    const hue = 270 + (i / barCount) * 60
-    const gradient = ctx.createLinearGradient(0, offsetY + height, 0, offsetY + height - barHeight)
-    gradient.addColorStop(0, `hsla(${hue}, 80%, 50%, 0.8)`)
-    gradient.addColorStop(1, `hsla(${hue + 30}, 80%, 70%, 0.9)`)
-
-    ctx.fillStyle = gradient
+    const color = getColor(value, slotIndex)
+    ctx.fillStyle = color
     ctx.fillRect(offsetX + i * barWidth + barGap / 2, offsetY + height - barHeight, barWidth - barGap, barHeight)
   }
 }
@@ -708,6 +744,8 @@ const drawWaveVisualizer = (
   width: number,
   height: number,
   dataArray: Uint8Array,
+  slotIndex: number,
+  getColor: (value: number, slotIndex: number) => string,
 ) => {
   ctx.beginPath()
   ctx.moveTo(offsetX, offsetY + height / 2)
@@ -725,12 +763,9 @@ const drawWaveVisualizer = (
     }
   }
 
-  const gradient = ctx.createLinearGradient(offsetX, offsetY, offsetX + width, offsetY)
-  gradient.addColorStop(0, "#8b5cf6")
-  gradient.addColorStop(0.5, "#06b6d4")
-  gradient.addColorStop(1, "#8b5cf6")
-
-  ctx.strokeStyle = gradient
+  const avgValue = dataArray.reduce((a, b) => a + b, 0) / dataArray.length / 255
+  const strokeColor = getColor(avgValue, slotIndex)
+  ctx.strokeStyle = strokeColor
   ctx.lineWidth = 3
   ctx.lineCap = "round"
   ctx.lineJoin = "round"
@@ -740,7 +775,7 @@ const drawWaveVisualizer = (
   ctx.lineTo(offsetX + width, offsetY + height)
   ctx.lineTo(offsetX, offsetY + height)
   ctx.closePath()
-  ctx.fillStyle = gradient
+  ctx.fillStyle = strokeColor
   ctx.fill()
   ctx.globalAlpha = 1
 }
@@ -753,6 +788,8 @@ const drawCircularVisualizer = (
   height: number,
   dataArray: Uint8Array,
   time: number,
+  slotIndex: number,
+  getColor: (value: number, slotIndex: number) => string,
 ) => {
   const centerX = offsetX + width / 2
   const centerY = offsetY + height / 2
@@ -761,36 +798,22 @@ const drawCircularVisualizer = (
 
   for (let i = 0; i < barCount; i++) {
     const angle = (i / barCount) * Math.PI * 2 - Math.PI / 2 + time * 0.0005
-    const value = dataArray[Math.floor((i / barCount) * dataArray.length)]
-    const barHeight = (value / 255) * radius * 0.8
+    const value = dataArray[Math.floor((i / barCount) * dataArray.length)] / 255
+    const barHeight = value * radius * 0.8
 
     const x1 = centerX + Math.cos(angle) * radius
     const y1 = centerY + Math.sin(angle) * radius
     const x2 = centerX + Math.cos(angle) * (radius + barHeight)
     const y2 = centerY + Math.sin(angle) * (radius + barHeight)
 
-    const hue = 270 + (i / barCount) * 90
-    ctx.strokeStyle = `hsla(${hue}, 80%, 60%, 0.8)`
+    const color = getColor(value, slotIndex)
+    ctx.strokeStyle = color
     ctx.lineWidth = (Math.PI * 2 * radius) / barCount - 2
-    ctx.lineCap = "round"
-
     ctx.beginPath()
     ctx.moveTo(x1, y1)
     ctx.lineTo(x2, y2)
     ctx.stroke()
   }
-
-  const avgValue = dataArray.reduce((a, b) => a + b, 0) / dataArray.length
-  const innerRadius = radius * 0.6 + (avgValue / 255) * 20
-
-  const innerGradient = ctx.createRadialGradient(centerX, centerY, 0, centerX, centerY, innerRadius)
-  innerGradient.addColorStop(0, "rgba(139, 92, 246, 0.3)")
-  innerGradient.addColorStop(1, "rgba(6, 182, 212, 0.1)")
-
-  ctx.fillStyle = innerGradient
-  ctx.beginPath()
-  ctx.arc(centerX, centerY, innerRadius, 0, Math.PI * 2)
-  ctx.fill()
 }
 
 const drawParticlesVisualizer = (
@@ -801,27 +824,34 @@ const drawParticlesVisualizer = (
   height: number,
   dataArray: Uint8Array,
   time: number,
+  slotIndex: number,
+  getColor: (value: number, slotIndex: number) => string,
 ) => {
   const particleCount = 50
-  const avgValue = dataArray.reduce((a, b) => a + b, 0) / dataArray.length
 
   for (let i = 0; i < particleCount; i++) {
     const seed = i * 1000
     const x = offsetX + ((Math.sin(seed + time * 0.001) + 1) / 2) * width
     const y = offsetY + ((Math.cos(seed * 1.5 + time * 0.0008) + 1) / 2) * height
     const dataIndex = Math.floor((i / particleCount) * dataArray.length)
-    const value = dataArray[dataIndex]
-    const size = 3 + (value / 255) * 15
+    const value = dataArray[dataIndex] / 255
+    const size = 3 + value * 15
 
-    const hue = 270 + (i / particleCount) * 60
-    const alpha = 0.3 + (avgValue / 255) * 0.5
+    const color = getColor(value, slotIndex)
+    const avgValue = dataArray.reduce((a, b) => a + b, 0) / dataArray.length / 255
+    const alpha = 0.3 + avgValue * 0.5
 
-    ctx.fillStyle = `hsla(${hue}, 80%, 60%, ${alpha})`
+    // Parse hex color and add alpha
+    const r = Number.parseInt(color.slice(1, 3), 16)
+    const g = Number.parseInt(color.slice(3, 5), 16)
+    const b = Number.parseInt(color.slice(5, 7), 16)
+
+    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`
     ctx.beginPath()
     ctx.arc(x, y, size, 0, Math.PI * 2)
     ctx.fill()
 
-    ctx.strokeStyle = `hsla(${hue}, 80%, 70%, ${alpha * 0.5})`
+    ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${alpha * 0.5})`
     ctx.lineWidth = 1
     ctx.stroke()
   }
@@ -835,6 +865,8 @@ const drawDancersVisualizer = (
   height: number,
   dataArray: Uint8Array,
   time: number,
+  slotIndex: number,
+  getColor: (value: number, slotIndex: number) => string,
 ) => {
   const dancerCount = 5
   const avgValue = dataArray.reduce((a, b) => a + b, 0) / dataArray.length
@@ -898,6 +930,8 @@ const drawVUMeterVisualizer = (
   width: number,
   height: number,
   dataArray: Uint8Array,
+  slotIndex: number,
+  getColor: (value: number, slotIndex: number) => string,
 ) => {
   const avgValue = dataArray.reduce((a, b) => a + b, 0) / dataArray.length / 255
   const meterWidth = width * 0.8
@@ -915,15 +949,7 @@ const drawVUMeterVisualizer = (
     const threshold = i / segments
     const isActive = avgValue > threshold
 
-    let color: string
-    if (i < segments * 0.6) {
-      color = isActive ? "#22c55e" : "rgba(34, 197, 94, 0.2)"
-    } else if (i < segments * 0.85) {
-      color = isActive ? "#eab308" : "rgba(234, 179, 8, 0.2)"
-    } else {
-      color = isActive ? "#ef4444" : "rgba(239, 68, 68, 0.2)"
-    }
-
+    const color = isActive ? "#22c55e" : "rgba(34, 197, 94, 0.2)"
     ctx.fillStyle = color
     ctx.fillRect(meterX + i * (segmentWidth + 2) + 2, meterY + 2, segmentWidth, meterHeight - 4)
   }
@@ -937,6 +963,8 @@ const drawSpheresVisualizer = (
   height: number,
   dataArray: Uint8Array,
   time: number,
+  slotIndex: number,
+  getColor: (value: number, slotIndex: number) => string,
 ) => {
   const numSpheres = 6
   const centerX = offsetX + width / 2
